@@ -1,0 +1,250 @@
+================================================================================
+QUANTRA FRAMEWORK — AUDITORIA v0.2.0 (re-análise 2026-12-10)
+Projeto: Z:\Projetos\my-app | Scaffold: create-quantra@0.2.0 | Build: OK (MSVC)
+Comparado contra: GAPS.txt v1 (baseline em /tmp/quantra-baseline/GAPS.txt)
+Legenda: [OK] corrigido | [PARCIAL] melhorou mas incompleto | [FALTA] sem mudança
+================================================================================
+
+--------------------------------------------------------------------------------
+1. APIs/CAPACIDADES — STATUS DOS GAPS ORIGINAIS
+--------------------------------------------------------------------------------
+[OK]      File dialogs — quantra:dialog_open / dialog_save / dialog_pick_folder
+          (Windows: IFileOpenDialog/IFileSaveDialog + filtros/multi-select;
+          Linux/macOS: stub retorna erro honesto)
+[OK]      fs read/write — fs_read, fs_read_binary(b64), fs_write,
+          fs_write_binary, fs_readdir, fs_mkdir, fs_remove, fs_exists, fs_stat.
+          Implementado como ALLOWLIST (fsAllowlist) com expansão de aliases
+          ($APPDATA/$HOME/$TEMP/...) + weakly_canonical + prefixo por componente.
+          Default seguro: lista vazia = fs desligado.
+[OK]      Menus — menu_set (barra nativa Win32) + evento menu:selected +
+          context_menu popup (TrackPopupMenu). Linux/macOS: no-op (stub).
+[PARCIAL] Notificações — quantra:notify via balloon NIF_INFO sobre tray icon
+          (Windows). Funciona, mas é a via legada — toasts WinRT seriam o ideal.
+          Linux/macOS: no-op.
+[PARCIAL] Tray — tray_set/tray_remove + eventos tray:click/doubleclick/
+          rightclick (Windows). Sem menu de tray ainda. Linux/macOS: no-op.
+[OK]      Clipboard — clipboard_read/clipboard_write (Win32). Stub em
+          Linux/macOS retorna "not implemented" (honesto).
+[OK]      Window controls JS — minimize, maximize, close, focus, center, show,
+          hide, get_position, get_size, set_title, set_size, set_fullscreen,
+          set_zoom, get_state — todos via quantra:window_*
+[FALTA]   Cancelamento de jobs async — ThreadPool continua sem cancelamento;
+          invoke não tem kill-switch.
+[PARCIAL] Canal binário — existe fs_read_binary/fs_write_binary via base64,
+          mas o transporte continua JSON string (overhead ~33%). Sem canal
+          binário real.
+[OK]      Multi-window — quantra:window_create; windows_ com mutex; fechar
+          remove da lista; quit só quando todas fecham. Funcional.
+[OK]      shell.open — quantra:shell_open (ShellExecuteW/xdg-open/open)
+[OK]      Single-instance — singleInstance no config + mutex
+          Local\Quantra.<app_name> + foca janela existente (Windows).
+          Stub sempre-true em Linux/macOS.
+[PARCIAL] Global shortcuts — campo "accelerator" nos menus é apenas LABEL
+          (\t sufixo). Sem accelerator table = atalhos exibidos mas não
+          funcionam.
+[FALTA]   Deep links / protocol registration no SO
+[FALTA]   Auto-update
+[OK]      os info — quantra:os_info (platform, arch, hostname, cpuCount,
+          totalMemoryMB)
+[OK]      path utilities — quantra:paths (appData, localAppData, home, temp,
+          desktop, documents, downloads, exeDir, cwd)
+[FALTA]   HTTP client nativo (bypass CORS)
+[PARCIAL] Crash reporting — ProcessFailed loga + reload (Windows).
+          Sem minidump/report ainda.
+[OK]      Eventos de janela → JS — window:resize/move/focus/blur/closed (+GTK:
+          minimize/restore/maximize/unmaximize), menu:selected, tray:*
+[OK]      Drag region — quantra:window_start_drag (HTCAPTION Win,
+          begin_move_drag GTK, performWindowDragWithEvent macOS)
+[OK]      Zoom — window_set_zoom + config "zoom" + get/set_zoom_factor
+[OK]      Ícone janela — config "icon" + WM_SETICON (Windows). Sem ícone
+          embutido no .exe (app.rc não tem recurso ICON).
+[OK]      Logging estruturado — Logger c/ níveis + QUANTRA_LOG_FILE +
+          QUANTRA_VERBOSE
+
+NOVAS CAPACIDADES (não estavam no inventário):
+- quantra:eval — eval_js com resultado via callback
+- quantra:app_version — expõe QUANTRA_VERSION + QUANTRA_IPC_PROTOCOL_VERSION
+- quantra:app_quit — quit com exit code
+- Protocol versioning no bridge JS (window.__quantra__.protocolVersion)
+
+FALTAS NOVAS identificadas nesta rodada:
+- quantra-api NÃO expõe os builtins: só tem invoke/emit/listen crus. Toda a
+  API nova (window/fs/dialog/clipboard/etc.) exige invoke('quantra:xxx') com
+  nome stringly-typed — sem wrappers tipados estilo @tauri-apps/api.
+  quantra-api continua v0.1.0 (framework é 0.2.0).
+- invoke() do quantra-api não repassa opts.timeout (o bridge aceita, a API
+  pública não expõe).
+- fs extras: sem fs_rename, fs_copy, fs_watch, fs_tempdir.
+- Window extras: sem set_position (só get), always_on_top, skip_taskbar,
+  set_resizable runtime, ignore_cursor_events.
+- Sem emitTo(windowId) — emit é sempre broadcast.
+- Config template não mostra os novos campos (fsAllowlist, allowedOrigins,
+  singleInstance, icon, zoom, menu) — gap de discoverability.
+
+--------------------------------------------------------------------------------
+2. BUGS ORIGINAIS — STATUS
+--------------------------------------------------------------------------------
+[OK] #1  post_message de worker thread — fila thread-safe + PostMessage
+         (WM_QUANTRA_POST_WEBVIEW) + drain na UI thread + PostWebMessageAsJson
+[PARCIAL] #2 Origin check — WebView2 verifica Source contra allowlist
+         (scheme host + dev_url + url + allowedOrigins).
+         Ressalvas:
+         a) match é PREFIXO: "https://app.localhost" também permite
+            "https://app.localhost.evil.com". Exigir match exato ou delimitador.
+         b) Linux/macOS NÃO têm origin check — on_script_message /
+            QuantraScriptHandler aceitam IPC de qualquer origem/frame.
+[OK] #3  macOS run() — macos_run_loop/[NSApp run] + macos_terminate reais
+[OK] #4  dist Linux/macOS — scheme "app://" implementado nos dois
+         (register_uri_scheme WebKitGTK + WKURLSchemeHandler WKWebView),
+         com MIME map e SPA fallback
+[OK] #5  JS→JS events — event_relay_ → App::emit → emit_to_webview
+         (MAS ver bug novo N1: native listeners disparam 2x)
+[PARCIAL] #6 Bridge em todos os frames — Windows ainda injeta em todos
+         (comentário diz que o SDK não tem API top-frame-only — a _Ex existe
+         no ICoreWebView2_10); mitigado pelo origin check. Linux/macOS já
+         corretos (TOP_FRAME / forMainFrameOnly).
+[OK] #7  DPI/manifest — PerMonitorV2 + dpiAware true/pm + common-controls v6 +
+         asInvoker + VERSIONINFO + SetProcessDpiAwarenessContext
+[OK] #8  Multi-window lifecycle — WM_DESTROY → on_closed → remove de windows_;
+         quit só quando vazio; retired_windows_ mantém vivo durante WndProc
+[OK] #9  Frameless drag — window_start_drag implementado nas 3 plataformas;
+         frameless ganha WS_THICKFRAME p/ resize
+[OK] #10 Runtime VC++ — CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded (/MT) +
+         WebView2Loader.dll copiada pro bundle
+[OK] #11 user_data_folder — %LOCALAPPDATA%\Quantra\<app_name>
+[PARCIAL] #12 Handlers WebView2 — NewWindowRequested (shell_open), 
+         PermissionRequested (deny), ProcessFailed (log+reload) OK.
+         Ainda sem: NavigationStarting/Completed, DownloadStarting,
+         CertificateError, ContextMenuRequested.
+[OK] #13 Runtime ausente — GetAvailableCoreWebView2BrowserVersionString +
+         MessageBox com link de download
+[OK] #14 invoke timeout/erros — 30s default + opts.timeout, {code,message},
+         clearTimeout, NOT_FOUND/HANDLER_ERROR/PARSE_ERROR/TIMEOUT
+[OK] #15 Double-resolve — guarda atomic resolved; posts silenciosos agora
+         vão pra fila (drop na webview morta é no-op seguro)
+[OK] #16 Sync handlers — offloaded ao thread pool; internals ficam na UI
+         (correto: fazem operações de janela/SO)
+[OK] #17 Double navigation — dev_url vence no ctor; sem navegação dist prévia
+[OK] #18 eval_js — on_result callback + quantra:eval
+[OK] #19 Backpressure — fila limitada a 256, drop-oldest + warn único
+[PARCIAL] #20 getBridge — agora escuta 'quantra:ready' (evento disparado pelo
+         preload) + polling de 30ms como fallback. Ainda sem timeout final.
+[OK] #21 Config validation — validate_options com clamps + warns
+[OK] #22 JSON parse errors — send_error PARSE_ERROR + log warn
+
+--------------------------------------------------------------------------------
+3. CLI / BUILD / PACKAGING — STATUS
+--------------------------------------------------------------------------------
+[PARCIAL] findExecutable — agora ignora CMakeFiles/_deps e aceita appName,
+          mas dev()/build() NÃO passam appName → heurística persiste (menos
+          falsos positivos que antes).
+[OK]      waitForUrl — CLI espera o Vite subir antes de compilar/lançar
+[OK]      Comentário vendored corrigido (admite fetch do WebView2 SDK)
+[OK]      VERSIONINFO + manifest embedados (res/app.rc + res/app.manifest)
+[OK]      Package copia WebView2Loader.dll + dist + quantra.config.json
+[FALTA]   Dev mode não recompila C++ em mudança de src-cpp
+[FALTA]   Sem installer/signing/bootstrapper do WebView2 Runtime
+[FALTA]   Sem clean/verbose/port flags; devUrl só via config
+
+--------------------------------------------------------------------------------
+4. REPOSITÓRIO / TOOLING — STATUS
+--------------------------------------------------------------------------------
+[OK]      .gitignore criado (node_modules, dist, build, out, *.log, .DS_Store)
+[OK]      README.md criado
+[FALTA]   Sem LICENSE
+[FALTA]   Zero testes
+[FALTA]   CI só em tags — sem job de PR
+[PARCIAL] Warnings: /W4 (MSVC) e -Wall -Wextra (Unix) ligados.
+          Sem clang-format/clang-tidy/eslint/prettier.
+[FALTA]   Sem sanitizers (ASan/UBSan)
+[OK]      Protocol versioning — QUANTRA_IPC_PROTOCOL_VERSION + exposto no bridge
+
+--------------------------------------------------------------------------------
+5. ARQUITETURA ORIGINAL — STATUS
+--------------------------------------------------------------------------------
+[OK] EventBus::emit loga exceções com nome do evento
+[OK] Unknown message type → log warn
+[OK] PostWebMessageAsJson (era AsString)
+[OK] GWLP_USERDATA via WM_NCCREATE correto
+[OK] pending_url_ dead code removido
+
+--------------------------------------------------------------------------------
+6. BUGS NOVOS (introduzidos ou detectados no v0.2.0)
+--------------------------------------------------------------------------------
+
+[ALTO] N1 Native listeners disparam 2x em eventos JS→C++
+  JS emit → ipc.cpp:65 event_bus_.emit → listeners nativos (1a vez)
+        → event_relay_ → App::emit → app.cpp:259 event_bus_.emit DE NOVO
+        → listeners nativos (2a vez).
+  Fix: remover o emit direto em handle_message (deixar só o relay), ou
+  separar relay de emit.
+  Refs: src-cpp/quantra/src/ipc.cpp:62-70, app.cpp:24-26,258-270
+
+[MÉDIO] N2 fs_* rodam na UI thread
+  fs_read/fs_readdir/etc. são internal handlers → executam no thread que
+  chamou handle_message (UI). Ler arquivo grande/readdir pesado congela
+  a janela. Deveriam ser internal_async ou offloaded ao pool.
+  Refs: builtin_commands.cpp:238-320, ipc.cpp:95-109
+
+[MÉDIO] N3 Origin check é prefix-match
+  is_origin_allowed usa source.rfind(origin, 0)==0 → "https://app.localhost"
+  permite "https://app.localhost.evil.com" e "http://localhost:5173" permite
+  "http://localhost:5173.evil.com". Exigir match exato ou checar próximo
+  char ser '/' ou fim.
+  Refs: webview2_impl.cpp:78-83
+
+[MÉDIO] N4 Sem origin check em Linux/macOS
+  A allowlist de origem só existe no Windows. on_script_message (GTK) e
+  QuantraScriptHandler (WKWebView) aceitam IPC de qualquer origem.
+  Refs: webkit_impl.cpp:15-27, wkwebview_impl.mm:14-19
+
+[BAIXO] N5 macOS set_fullscreen ignora o parâmetro
+  Sempre chama toggleFullScreen:nil — dois set_fullscreen(true) seguidos
+  alternam. Guardar estado ou comparar [win styleMask] & FullScreen.
+  Refs: cocoa_window.mm:117-120
+
+[BAIXO] N6 fs_read de binário gera JSON inválido
+  fs_read retorna bytes crus em {"content": ...} — arquivo não-UTF8 vira
+  JSON inválido no dump. Ideal: usar fs_read_binary ou sanitizar.
+  Refs: builtin_commands.cpp:238-245
+
+[BAIXO] N7 retired_windows_ nunca é limpo
+  Janelas fechadas (com controller WebView2) ficam retidas até o App morrer.
+  Limpar em create_window/timer.
+  Refs: app.cpp:95, app.hpp:56
+
+[BAIXO] N8 Nested modal loop em window_create
+  create_window a partir de IPC (dentro de WndProc/WebMessageReceived) roda
+  o loop modal GetMessage do WebView2Impl::initialize → reentrância de
+  mensagens. Funciona, mas frágil.
+  Refs: builtin_commands.cpp:175, webview2_impl.cpp:233-242
+
+[INFO] N9 Aceleradores de menu são display-only (sem accelerator table)
+[INFO] N10 window_create não retorna id da janela criada
+[INFO] N11 notify() cria tray automaticamente se não existir (documentado
+       no código — efeito colateral deixar tray ao chamar notify)
+[INFO] N12 single-instance foca qualquer janela da classe compartilhada
+       QuantraWindowClass — dois apps Quantra diferentes se confundem
+[INFO] N13 post_message Linux/macOS segue interpolando JSON em eval_js
+       (sem canal nativo de post → mitigação aceitável, mas frágil a
+       U+2028/U+2029 em engines antigas)
+[INFO] N14 1 warning de build: builtin_commands.cpp:325 'reject' não usado
+[INFO] N15 .vscode/settings.json (cmake.sourceDirectory→src-cpp) foi
+       apagado no wipe — recriar se necessário
+[INFO] N16 npm audit: esbuild/vite5 vuln GHSA-67mh-4wv8-2f99 (dev-only,
+       CORS do dev server) — bump vite >= 6.4.4 corrige
+
+--------------------------------------------------------------------------------
+RESUMO EXECUTIVO
+--------------------------------------------------------------------------------
+De 22 bugs: 18 corrigidos, 4 parciais (#2, #6, #12, #20).
+De ~23 capacidades: ~15 completas, 4 parciais, 4 faltando
+(cancelamento, deep links, auto-update, HTTP client).
+9 bugs/fragilidades novas (N1 é o único de regressão real).
+Plataforma real = Windows; Linux/macOS têm gaps honestos de platform services
+(dialogs/clipboard/menu/tray/single-instance são stubs).
+
+Prioridade sugerida: N1 (double-emit) → N3 (origin prefix) → N4 (origin
+check nas outras plataformas) → N2 (fs na UI thread) → wrappers tipados no
+quantra-api.
+================================================================================

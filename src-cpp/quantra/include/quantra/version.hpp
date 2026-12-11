@@ -1,0 +1,4 @@
+#pragma once
+
+#define QUANTRA_VERSION "0.2.0"
+#define QUANTRA_IPC_PROTOCOL_VERSION 1

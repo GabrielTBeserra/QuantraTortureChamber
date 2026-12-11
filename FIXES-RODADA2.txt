@@ -1,0 +1,221 @@
+================================================================================
+QUANTRA v0.2.0 — O QUE AINDA FALTA CORRIGIR (especificação para rodada 2)
+Projeto: Z:\Projetos\my-app | Data: 2026-12-10
+Contexto: a auditoria completa está em GAPS.txt. Este doc é só o trabalho
+REMANESCENTE — tudo que precisa mudar no framework (src-cpp/quantra),
+no quantra-api (npm) e no quantra-cli (npm).
+================================================================================
+
+================================================================================
+BLOCO A — REGRESSÃO (corrigir primeiro)
+================================================================================
+
+[A1] Listeners NATIVOS disparam 2x em eventos emitidos pelo JS
+  Causa: handle_message (type=event) chama event_bus_.emit() e DEPOIS
+  event_relay_() — mas o relay é App::emit, que chama event_bus_.emit()
+  de novo. Resultado: todo listener C++ registrado via app.events().listen()
+  executa duas vezes por evento JS.
+  Onde: src-cpp/quantra/src/ipc.cpp:62-70  +  src-cpp/quantra/src/app.cpp:24-26,258-270
+  Fix sugerido: em handle_message, remover a chamada direta a
+  event_bus_.emit() e deixar apenas event_relay_ (que já faz emit + relay
+  aos webviews). Alternativa: criar App::relay_to_webviews() que só posta,
+  sem re-emitir no bus.
+  Teste: app.events().listen("x", contador++); emitir "x" pelo JS →
+  contador deve ser 1, não 2.
+
+================================================================================
+BLOCO B — SEGURANÇA
+================================================================================
+
+[B1] Origin check é prefix-match (bypass)
+  is_origin_allowed() usa source.rfind(origin, 0) == 0.
+  "https://app.localhost" permite "https://app.localhost.evil.com";
+  "http://localhost:5173" permite "http://localhost:5173.evil.com".
+  Onde: src-cpp/quantra/src/platform/windows/webview2_impl.cpp:78-83
+  Fix: comparar match exato OU aceitar sufixo apenas quando o char seguinte
+  ao prefixo for '/', ':', '?' ou fim de string.
+
+[B2] Origin check não existe em Linux/macOS
+  A allowlist (custom_scheme_host + dev_url + url + allowedOrigins) só é
+  aplicada no WebMessageReceived do WebView2. No Linux, on_script_message
+  chama message_handler direto; no macOS, QuantraScriptHandler idem.
+  Qualquer origem/iframe nessas plataformas invoca comandos nativos.
+  Onde: src-cpp/quantra/src/platform/linux/webkit_impl.cpp:15-27
+        src-cpp/quantra/src/platform/macos/wkwebview_impl.mm:14-19
+  Fix: extrair a lógica de allowed_origins para uma classe compartilhada
+  (ex.: OriginPolicy em quantra/security.hpp) usada pelas 3 plataformas.
+  No GTK, obter origem via webkit_frame_get_uri/frame do script message
+  (WebKitWebView: uri atual ou WebKitFrame::uri quando disponível). No macOS,
+  via message.frameInfo.request.URL / securityOrigin.
+
+[B3] Preload injetado em todos os frames (Windows)
+  Comentário no código diz que o SDK não tem API top-frame-only, mas
+  ICoreWebView2_10::AddScriptToExecuteOnDocumentCreatedEx existe no SDK
+  1.0.2903.40 usado — permite injetar só no top frame.
+  Onde: webview2_impl.cpp:154-163
+  Fix: QueryInterface ICoreWebView2_10 e usar a variante _Ex com
+  COREWEBVIEW2_SCRIPT_INJECTED_FRAME_KIND_MAIN_FRAME_ONLY (ou lista de
+  frame IDs). Fallback para a API atual se _10 indisponível.
+
+================================================================================
+BLOCO C — BUGS E CORRETUDE
+================================================================================
+
+[C1] fs_* executam na UI thread
+  Todos os comandos fs_* são internal handlers (rodam no thread do
+  WebMessageReceived = UI). fs_read de arquivo grande ou fs_readdir de
+  diretório enorme congela a janela.
+  Onde: src-cpp/quantra/src/builtin_commands.cpp:238-320
+  Fix: migrar fs_* para register_internal_async_handler (ou offloading
+  explícito ao thread_pool_), mantendo window_* na UI thread.
+
+[C2] macOS set_fullscreen ignora o parâmetro
+  Sempre chama toggleFullScreen:nil → set_fullscreen(true) 2x alterna
+  para off.
+  Onde: src-cpp/quantra/src/platform/macos/cocoa_window.mm:117-120
+  Fix: checar estado atual (window.styleMask & NSWindowStyleMaskFullScreen)
+  antes de alternar.
+
+[C3] fs_read gera JSON inválido para arquivos não-UTF8
+  Conteúdo bruto vai em {"content": "..."} — bytes não-UTF8 produzem JSON
+  que o JSON.parse do JS rejeita.
+  Onde: builtin_commands.cpp:238-245
+  Fix: validar UTF-8 e retornar erro orientando usar fs_read_binary,
+  ou retornar base64 automaticamente quando não-UTF8.
+
+[C4] retired_windows_ nunca é liberado
+  Janelas fechadas (com controller WebView2 completo) acumulam até o App
+  morrer — leak proporcional a janelas abertas/fechadas.
+  Onde: app.cpp:90-105, app.hpp:56
+  Fix: limpar retired_windows_ em ponto seguro (ex.: início de
+  create_window, ou um WM_TIMER/idle pump no run loop).
+
+[C5] Nested modal loop em quantra:window_create
+  create_window chamado dentro de WebMessageReceived →
+  WebView2Impl::initialize roda GetMessage modal aninhado → reentrância
+  de todas as mensagens (WM_QUANTRA_POST_WEBVIEW, outros IPCs).
+  Onde: builtin_commands.cpp:166-178, webview2_impl.cpp:233-242
+  Fix: postar a criação para a UI thread (PostMessage custom) e responder
+  ao invoke quando a janela estiver pronta.
+
+[C6] Warning de build
+  builtin_commands.cpp:325 — parâmetro 'reject' não usado (C4100 /W4).
+  Fix: [[maybe_unused]] ou remover o nome.
+
+================================================================================
+BLOCO D — FEATURES AUSENTES (ordem de impacto)
+================================================================================
+
+[D1] Wrappers tipados no quantra-api (maior gap de DX)
+  O JS tem apenas invoke/emit/listen. Toda a API nova exige
+  invoke('quantra:window_minimize') stringly-typed.
+  Fix: publicar quantra-api@0.2.0 com namespaces:
+    window: minimize/maximize/close/focus/center/show/hide/setTitle/
+            setSize/setFullscreen/setZoom/startDrag/getPosition/getSize/getState
+    app: quit/version
+    dialog: open/save/pickFolder
+    fs: read/readBinary/write/writeBinary/readdir/mkdir/remove/exists/stat
+    clipboard: readText/writeText
+    tray: set/remove · notify(title, body)
+    os: info/paths · shell.open(target)
+    events: emit/listen (já existem)
+  E repassar opts.timeout em invoke(cmd, payload, opts).
+
+[D2] Cancelamento de jobs async
+  invoke continua sem kill-switch. Sugestão: {type:'cancel', callbackId}
+  no protocolo + std::stop_token/stop_source no AsyncCommandHandler (C++20
+  já disponível) + AbortSignal no lado JS (invoke retorna {promise, abort}).
+
+[D3] Canal binário
+  Transporte ainda é JSON string (base64 +33% + cópia). Opções:
+  PostWebMessageAsJson com Uint8Array? WebView2 suporta
+  ICoreWebView2::PostWebMessageAsJson apenas com JSON — o caminho real é
+  buffer no protocolo (ex.: SharedBuffer WebView2_17+ ou chunking).
+  Alternativa pragmática: protocolo híbrido com endpoint http no scheme
+  handler para fetch de binários (fs_read_binary vira fetch ao app:// fs).
+
+[D4] Deep links / protocol registration (myapp://) no SO
+[D5] Auto-update
+[D6] HTTP client nativo (bypass CORS)
+[D7] Global shortcuts reais — menus têm campo "accelerator" só como label;
+     falta accelerator table no Win32 (RegisterHotKey p/ global).
+[D8] Tray menu (existe tray:click mas não dá pra anexar menu ao tray icon)
+[D9] WebView2 handlers restantes: NavigationStarting/Completed (loading
+     state + allowlist de navegação), DownloadStarting, CertificateError,
+     ContextMenuRequested (desligar menu de browser em produção)
+[D10] Plataforma: implementar platform_services em Linux/macOS —
+     dialogs (GtkFileChooser/NSOpenPanel), clipboard (GtkClipboard/NSPasteboard),
+     context_menu, single_instance real (hoje stubs retornam "not implemented")
+[D11] fs extras: fs_rename, fs_copy, fs_watch, fs_tempdir
+[D12] Window extras: set_position (só há get), always_on_top, skip_taskbar,
+      set_resizable em runtime, ignore_cursor_events
+[D13] emitTo(windowId) — emit hoje é só broadcast; window_create também
+      não retorna o id da janela criada
+[D14] Crash reporting / minidump (Crashpad ou MiniDumpWriteDump)
+
+================================================================================
+BLOCO E — PARCIAIS A FECHAR (itens que melhoraram mas não fecharam)
+================================================================================
+
+[E1] getBridge() polling infinito (quantra-api)
+  Agora escuta 'quantra:ready' mas o setInterval de 30ms continua rodando
+  pra sempre se não houver bridge (browser comum). Adicionar timeout
+  (~3-5s) com reject ou noop-bridge.
+  Onde: node_modules/quantra-api/dist/index.mjs:16-28 (fonte: pacote npm)
+
+[E2] findExecutable aceita appName mas ninguém passa
+  Onde: quantra-cli/src/index.js — dev() linha ~180 e build() linha ~233
+  chamam findExecutable(buildDir) sem o 2o arg.
+  Fix: ler config.name (readConfig já existe) e passar.
+
+[E3] Package ainda é só zip/tar.gz
+  Falta: installer (MSIX/NSIS/InnoSetup), code signing, bootstrapper do
+  WebView2 Runtime (GetAvailableCoreWebView2BrowserVersionString já detecta;
+  falta download/install automático ou evergreen bootstrapper no bundle).
+
+[E4] Dev mode não recompila src-cpp em mudança
+  Fix: watch src-cpp/**/*.cpp|hpp (chokidar ou fs.watch) → cmake --build →
+  reiniciar o exe.
+
+[E5] CLI: sem clean, sem verbose flag, sem override de porta do Vite
+
+================================================================================
+BLOCO F — REPO / QUALIDADE
+================================================================================
+
+[F1] Sem LICENSE na raiz (MIT seria consistente com quantra-cli)
+[F2] Zero testes — sugerir: doctest/catch2 para quantra_core
+     (thread_pool, allowlist fs, origin policy) + vitest para quantra-api
+[F3] CI só roda em tags — adicionar workflow de PR: build matrix
+     Win/Linux/macOS + lint
+[F4] Sem lint/format — clang-format (.clang-format), clang-tidy no CMake,
+     eslint+prettier no frontend
+[F5] Sem sanitizers — opção CMake QUANTRA_SANITIZE=address,undefined
+[F6] Ícone do .exe — app.rc não tem recurso ICON (só VERSIONINFO);
+     config "icon" afeta só a janela. Adicionar IDI_ICON1 no .rc.
+[F7] Config template não documenta os novos campos — gerar
+     quantra.config.json comentado ou exemplo com fsAllowlist,
+     allowedOrigins, singleInstance, icon, zoom, menu
+
+================================================================================
+BLOCO G — NOTAS DE DESIGN (não-bugs, decisões conscientes)
+================================================================================
+
+[G1] notify() cria tray icon automaticamente se não existir — efeito
+     colateral (tray aparece ao notificar). Documentar ou separar.
+[G2] quantra:eval = execução arbitrária dentro do threat model (origem
+     permitida já é confiável) — documentar como capability perigosa.
+[G3] SPA fallback nos scheme handlers retorna index.html para QUALQUER
+     404 — mascara asset faltando. Considerar fallback só para rotas sem
+     extensão.
+[G4] Prefixo "quantra:" não é reservado — usuário pode registrar handler
+     com mesmo nome via app.handle() mas internal tem precedência.
+     Documentar ou rejeitar registro.
+[G5] get_size/get_position retornam frame completo no Win/macOS vs
+     content no GTK — normalizar para content rect.
+[G6] OpenClipboard(nullptr) — associar ao hwnd da janela é mais correto.
+[G7] TOCTOU residual no fs allowlist (swap de symlink entre canonicalize
+     e open) — aceitável para framework local; documentar.
+[G8] options_for() faz fallback pra last_options_ — janela fechada com
+     webview pendente pode herdar allowlist errada. Edge case.
+================================================================================

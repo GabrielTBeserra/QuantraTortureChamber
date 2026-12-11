@@ -1,0 +1,208 @@
+==============================================================================
+QUANTRA — VERIFICAÇÃO RODADA 3 (scaffold 0.3.0)
+Baseline: FIXES-RODADA2.txt | Auditado em: pós create-quantra@0.3.0
+==============================================================================
+
+RESULTADO GERAL
+---------------
+Dos ~36 itens do FIXES-RODADA2, ~26 estão RESOLVIDOS ou substancialmente
+resolvidos. Porém o scaffold 0.3.0 introduziu 1 REGRESSÃO BLOCKER (build
+quebra out-of-the-box no Windows) e 4 bugs novos menores. Detalhes abaixo.
+
+Teste executado nesta máquina (Windows 11, MSVC 19.52, CMake):
+  1. npm install  → quantra-api@0.3.0 + quantra-cli@0.3.0 (após fix do pin, ver N2)
+  2. npm run build → FALHOU no 1º try (ver N1); após corrigir app.ico → OK
+  3. ./my-app.exe  → janela abre, Responding=True, crash handler instalado.
+     Warnings no boot: icon path (N3) + 2 accelerators do próprio template (N4).
+  NOTA: IPC end-to-end (greet/events/fs) não foi exercitado por limitação
+  headless — recomendo um teste manual ou CI com UI automation.
+
+
+==============================================================================
+A — REGRESSÃO DA RODADA 2
+==============================================================================
+
+A1. Double-emit de listeners nativos — RESOLVIDO
+    ipc.cpp:118-122 — handler "event" só chama event_relay_; App::emit
+    centraliza o fan-out (event_bus_ + emit_to_webview). Código comenta
+    explicitamente o fix anterior.
+
+
+==============================================================================
+B — SEGURANÇA
+==============================================================================
+
+B1. Origin prefix-match bypass — RESOLVIDO
+    include/quantra/security.hpp — OriginPolicy faz match exato ou
+    prefix+boundary ('/', ':', '?', '#', EOS). "app.localhost.evil.com"
+    não passa mais.
+
+B2. Origin check ausente em Linux/macOS — RESOLVIDO
+    webkit_impl.cpp: webkit_web_view_get_uri() validado contra OriginPolicy.
+    wkwebview_impl.mm:17-19 — message.frameInfo.securityOrigin com
+    normalização de porta.
+
+B3. Preload injetado em todos os frames — RESOLVIDO (Windows); verificar cross
+    webview2_impl.cpp:153-163 — COREWEBVIEW2_SCRIPT_INJECTED_FRAME_KIND_
+    MAIN_FRAME_ONLY. macOS valida securityOrigin do frame (filtra iframes
+    cross-origin na prática).
+
+
+==============================================================================
+C — CORRETUDE
+==============================================================================
+
+C1. fs_* na UI thread — RESOLVIDO
+    builtin_commands.cpp:312-458 — fs_cmd registra via
+    register_internal_async_handler → roda no thread pool.
+
+C2. macOS fullscreen toggle sem state check — RESOLVIDO
+    cocoa_window.mm checa estado antes de toggleFullScreen.
+
+C3. JSON inválido em fs_read — RESOLVIDO
+    builtin_commands.cpp — is_valid_utf8 guard antes de devolver texto.
+
+C4. Window leak — RESOLVIDO
+    app.cpp:69 — retired_windows_.clear() no início de create_window.
+
+C5. Nested message loop — RESOLVIDO
+    app.cpp:402-424 — App::run() tem UM loop central por plataforma;
+    aceleradores traduzidos no loop principal (translate_accelerator por
+    janela).
+
+C6. Warning de compilação — RESOLVIDO
+    Build 0.3.0 compilou limpo (0 warnings após fix do .ico).
+
+
+==============================================================================
+D — FEATURES
+==============================================================================
+
+D1. Wrappers tipados no quantra-api — RESOLVIDO (maior gap, completo)
+    index.d.ts 0.3.0 expõe: invoke(timeout,signal), emit, emitTo(windowId),
+    listen, appWindow (min/max/close/drag/title/size/fullscreen/zoom/
+    position/alwaysOnTop/skipTaskbar/resizable/ignoreCursorEvents/state/
+    create/eval), app (quit/version/launchUrl), onDeepLink, os (info/paths),
+    clipboard, dialog (openFile/saveFile/pickFolder), shell.open, fs
+    (read/write/binary/readdir/mkdir/remove/rename/copy/tempdir/exists/stat/
+    watch/unwatch), shortcuts, tray, notify, menu (set/showContext), http.
+
+D2. Cancelamento de jobs — RESOLVIDO
+    register_cancellable_async_handler + std::stop_token (ipc.cpp:32-38,
+    160-217); JS: AbortSignal → mensagem {type:'cancel'} → AbortError.
+    Detalhe: handlers builtin e o demo usam handle_async comum (não
+    cancelável) — o mecanismo existe, falta adoção.
+
+D3. Canal binário — AUSENTE (ainda base64)
+    http.request tem flag binary → base64; fs.readBinaryFile → base64.
+    Overhead ~33% permanece para payloads grandes.
+
+D4. Deep links — RESOLVIDO no Windows
+    register_protocols (HKCU registry), forward_deep_link (WM_COPYDATA),
+    detect_launch_url, app.launchUrl(), onDeepLink().
+    Linux/macOS: stub com warn explicando .desktop/Info.plist (honesto).
+
+D5. Auto-update — AUSENTE
+
+D6. HTTP client — RESOLVIDO no Windows (WinHTTP, platform_services_win32.cpp:465+)
+    Linux/macOS: stub → reject "not implemented" (err_not_impl).
+
+D7-D14. Tray/menu/shortcuts/alwaysOnTop/skipTaskbar/ignoreCursor/tempdir/
+    context_menu — Windows OK; macOS/Linux parciais:
+    - dialogs: GTK native (Linux) / osascript (macOS) — real
+    - clipboard: gtk_clipboard / pbpaste+pbcopy — real
+    - notify: notify-send / osascript — real
+    - single-instance: flock — real
+    - context_menu, tray, shortcuts, fs_watch, http, deep-link forward:
+      stubs com warn (platform_services_stub.cpp)
+
+
+==============================================================================
+E — PARCIAIS RESOLVIDOS
+==============================================================================
+
+E1. getBridge timeout — RESOLVIDO (BRIDGE_TIMEOUT_MS=5000, erro claro)
+E2. findExecutable appName — RESOLVIDO (filtro por config.name)
+E3. Packaging — PARCIAL (ainda zip/tar.gz; ganhou RUNTIME-REQUIREMENTS.txt
+    documentando dep do WebView2 Runtime — melhoria real)
+E4. Watch de C++ — RESOLVIDO (fs.watch recursivo em src-cpp → rebuild +
+    relaunch automático, quantra-cli:227-260)
+E5. CLI flags — RESOLVIDO (--port/-p, --verbose/-v, quantra clean, help)
+
+
+==============================================================================
+F — REPO/QUALIDADE
+==============================================================================
+
+F1. LICENSE — AUSENTE
+F2. Testes — AUSENTE (zero testes C++/JS)
+F3. CI de PR — AUSENTE (release.yml continua só em tags v*)
+F4. Lint/format — AUSENTE
+F5. Sanitizers — AUSENTE
+F6. Ícone do exe — TENTADO, MAS **BUG NOVO** (ver N1)
+F7. Config template — RESOLVIDO (quantra.config.json documenta todos os
+    campos: menu+accelerators, trayMenu, fsAllowlist, protocols, icon,
+    alwaysOnTop, skipTaskbar, crashReports, singleInstance)
+
+
+==============================================================================
+N — BUGS NOVOS INTRODUZIDOS EM 0.3.0
+==============================================================================
+
+N1. [BLOCKER] res/app.ico corrompido — build quebra out-of-the-box
+    O arquivo publicado no pacote tem bytes destruídos por encoding UTF-8
+    (sequências 'ef bf bd' = U+FFFD em todo o binário — foi gravado como
+    texto). rc.exe falha: "error RC2176: old DIB in res/app.ico".
+    → Todo scaffold 0.3.0 novo NÃO COMPILA no Windows.
+    Fix: publicar o .ico como asset binário (npm files / buffer, não texto),
+    ou embutir base64 e decodificar no scaffold, ou gerar o ico em runtime.
+    Workaround local aplicado: regerei o .ico (32x32 BMP-ICO válido).
+
+N2. package.json do template pin desatualizado
+    create-quantra@0.3.0 gera "quantra-api": "^0.1.0" / "quantra-cli":
+    "^0.1.0" → npm resolve 0.1.1, SEM nenhuma das novas APIs/fixes.
+    Fix: template deve pin ^0.3.0 (ou alinhar à versão do create-quantra).
+    Workaround local: editei para ^0.3.0 e reinstalei.
+
+N3. Warning "Could not load icon: res/app.ico" em runtime
+    Path relativo ao cwd; res/ não é copiado para build/Release. O ícone
+    embutido via .rc funciona — só o LoadImage runtime falha.
+    Fix: resolver icon relativo ao exe dir (expand_path/$EXE_DIR) ou copiar
+    res/ no post-build.
+
+N4. Aceleradores do próprio template não parseiam
+    Config ship "Ctrl+=" e "Ctrl+-" → "Unparseable menu accelerator" no boot.
+    Fix: ensinar o parser os tokens '=' '-' ou trocar template p/ "Ctrl+Plus"/
+    "Ctrl+Minus".
+
+N5. Ruído cosmético "pwsh.exe não é reconhecido" durante o build
+    Vem do probing do CMake/MSBuild (CMakeConfigureLog.yaml), não do
+    Quantra. Sem impacto — apenas documentar.
+
+N6. npm audit: 2 vulnerabilidades (1 moderate, 1 high) nas deps do template
+    + esbuild postinstall bloqueado por allow-scripts (vite build funcionou,
+    mas dev/HMR pode precisar de `npm approve-scripts`).
+
+N7. Demo App.tsx não exerce nenhuma API nova (fs/dialog/window/etc.)
+    Não é bug — mas o "hello world" continua mostrando só invoke/emit,
+    escondendo ~90% do framework. Sugestão: demo com 1 chamada por área.
+
+
+==============================================================================
+RESUMO EXECUTIVO
+==============================================================================
+
+Resolvidos: A1, B1-B3, C1-C6, D1, D2, D4(Win), D6(Win), E1-E5, F7 = ~26
+Parciais:  D3 (só base64), E3 (zip/tar apenas), D7-D14 (Windows-only real,
+           Linux/mac com stubs honestos)
+Ausentes:  D5 (auto-update), F1 (LICENSE), F2 (testes), F3 (CI de PR),
+           F4 (lint), F5 (sanitizers)
+NOVOS:     N1 [BLOCKER ico corrompido], N2 [pin ^0.1.0], N3, N4, N5, N6, N7
+
+Prioridade imediata para quem mantém o framework:
+  1. N1 — republicar create-quantra com .ico válido (hoje todo scaffold
+     novo quebra no Windows)
+  2. N2 — alinhar pins do template à versão publicada
+  3. N4 — template config vs parser de aceleradores
+  4. F1+F2 — LICENSE + mínimo de testes antes de chamar de "production"
+==============================================================================

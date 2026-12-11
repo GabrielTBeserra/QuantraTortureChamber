@@ -1,0 +1,27 @@
+{
+  "name": "my-app",
+  "title": "my-app",
+  "width": 1024,
+  "height": 720,
+  "minWidth": 400,
+  "minHeight": 300,
+  "resizable": true,
+  "frameless": false,
+  "fullscreen": false,
+  "devTools": true,
+  "singleInstance": false,
+  "alwaysOnTop": false,
+  "skipTaskbar": false,
+  "crashReports": true,
+  "zoom": 1.0,
+  "icon": "res/app.ico",
+  "devUrl": "http://localhost:5173",
+  "distPath": "dist",
+  "customSchemeHost": "app.localhost",
+  "url": "",
+  "allowedOrigins": [],
+  "fsAllowlist": [
+    "$CWD/data"
+  ],
+  "protocols": []
+}

@@ -1,0 +1,107 @@
+/* QUANTRA TORTURE CHAMBER — design system
+   Direction: "mission-control console" — industrial telemetry UI.
+   Mono type is the structural material; cyan is the single live wire. */
+
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/jetbrains-mono/700.css';
+@import '@fontsource/space-grotesk/500.css';
+@import '@fontsource/space-grotesk/700.css';
+
+:root {
+  --bg: #07090e;
+  --surface: #0c1119;
+  --surface-2: #101724;
+  --line: #1c2739;
+  --line-bright: #2a3a55;
+  --text: #dbe4f0;
+  --text-dim: #5d7089;
+  --cyan: #22d3ee;
+  --cyan-dim: rgba(34, 211, 238, 0.12);
+  --amber: #f59e0b;
+  --red: #f43f5e;
+  --green: #34d399;
+  --violet: #c084fc;
+  --mono: 'JetBrains Mono', ui-monospace, monospace;
+  --display: 'Space Grotesk', var(--mono);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  padding: 2.5rem 1.5rem 1rem;
+  display: flex;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+/* engineering-grid backdrop + scanline grain */
+body::before {
+  content: '';
+  position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    linear-gradient(rgba(34,211,238,0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34,211,238,0.025) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 90% 70% at 50% 0%, black 30%, transparent 100%);
+}
+body::after {
+  content: '';
+  position: fixed; inset: 0; z-index: 60; pointer-events: none; opacity: 0.05;
+  background: repeating-linear-gradient(0deg, transparent 0 2px, #000 2px 3px);
+}
+
+#root { width: 100%; max-width: 980px; }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--line-bright); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--cyan); }
+
+::selection { background: var(--cyan-dim); color: var(--cyan); }
+
+/* ---- console chrome ------------------------------------------------ */
+
+.console-header {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 1rem; padding-bottom: 1.1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.console-title {
+  font-family: var(--display);
+  font-size: 2rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1;
+  background: linear-gradient(120deg, #e2f7ff 20%, var(--cyan) 60%, var(--violet));
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.console-sub {
+  font-size: 0.68rem; color: var(--text-dim);
+  letter-spacing: 0.22em; text-transform: uppercase; margin-top: 0.5rem;
+}
+
+.sys-tags { display: flex; flex-direction: column; gap: 0.3rem; align-items: flex-end; }
+
+.led { display: inline-flex; align-items: center; gap: 0.4rem;
+  font-size: 0.62rem; letter-spacing: 0.14em; color: var(--text-dim);
+  text-transform: uppercase; }
+.led::before { content: ''; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--green); box-shadow: 0 0 6px var(--green); }
+.led.warn::before { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+.led.cyan::before { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+
+/* panel section index labels: [ 01 // LATENCY ] */
+.section-tag {
+  font-size: 0.62rem; letter-spacing: 0.28em; color: var(--cyan);
+  text-transform: uppercase; margin-bottom: -0.2rem; opacity: 0.8;
+}
+.section-tag::before { content: '[ '; color: var(--text-dim); }
+.section-tag::after { content: ' ]'; color: var(--text-dim); }
+
+/* dock positioning override — pin to viewport */
+.dock-scope { position: fixed; inset: auto 0 0 0; height: 0; z-index: 50; }

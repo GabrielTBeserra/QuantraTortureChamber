@@ -1,0 +1,115 @@
+==============================================================================
+QUANTRA TORTURE CHAMBER — RELATÓRIO DE PERFORMANCE (framework 0.3.0, Windows 11,
+MSVC Release, 12-core, app real rodando — não mock)
+==============================================================================
+
+Como reproduzir:
+  touch build/Release/data/.autorun && ./build/Release/my-app.exe
+  → suíte roda sozinha e grava build/Release/data/torture-results.json
+  (ou abra o app normalmente e clique nos painéis — UI interativa completa)
+
+
+== NÚMEROS MEDIDOS ==
+
+LATÊNCIA IPC (bench_echo, round-trip JS→C++→JS)
+  sequencial sync : n=5000  p50=0.10ms  p95=0.20ms  p99=0.30ms  max=0.60ms
+                    mean=0.137ms  →  ~7.300 invokes/s   EXCELENTE
+  sequencial async: n=2000  p50=0.20ms  p99=0.30ms  mean=0.16ms
+                    → pool dispatch não adiciona custo visível
+
+THROUGHPUT (payload echo, round-trip)
+  1KB    : 0.5ms   →  ~4 MB/s   (latency-bound)
+  64KB   : 3.0ms   →  ~42 MB/s
+  1MB    : 35ms    →  ~57 MB/s
+  8MB    : 279ms   →  ~57 MB/s
+  32MB   : 909ms   →  ~70 MB/s
+  → teto real do canal JSON/string: ~70 MB/s. Sem corrupção nem truncamento
+    em 32MB (payload volta íntegro — integrity OK).
+
+EVENT STORM (worker thread C++ → JS)
+  60.000 eventos @ alvo 20.000/s
+  sent=60000 received=60000 missing=0 loss=0.00%
+  nativeRate=19.961/s  peakJs=20.156/s
+  → ZERO perda a 20k/s sustentado. Marshal UI queue aguenta.
+
+CANCELAMENTO
+  bench_job 490M sieve, abort aos 700ms → AbortError, latência de abort ~0ms.
+  stop_token + AbortSignal funcionam perfeitamente.
+
+fs GAUNTLET — 10/10 PASS
+  write 200 arquivos paralelos: ~4.000 files/s
+  readDir 201 entradas: 2ms | rename+copy+stat: 4ms | read+verify: 1ms
+  fs.watch: 35 eventos capturados em 20 writes
+  SEGURANÇA: leitura fora da allowlist BLOQUEADA ✔
+             traversal $CWD/data/../../.. BLOQUEADO ✔
+             comando inexistente → erro tipado code=NOT_FOUND ✔
+
+API BATTERY — 14/15 PASS
+  app.version, os.info, os.paths, clipboard, getState, setTitle, eval,
+  notify, menu.set, shortcuts, tray, launchUrl, multi-window
+  (create → emitTo → child self-close via torture_ping) — todos OK.
+
+
+== BUGS REAIS DESCOBERTOS PELO TESTE ==
+
+T1. [ALTA] Fila de postagem dropa RESPOSTAS → invokes paralelos perdem-se
+    Burst de 3000 invokes paralelos: só ~1293 completam, ~1707 rejeitam
+    por timeout de 15s. Log: "WebView post queue full — dropping oldest
+    messages (backpressure)". A fila bounded dropa posts MAIS ANTIGOS —
+    incluindo respostas de invoke — que nunca chegam → promise fica pendurada
+    até o timeout.
+    Fix: nunca dropar respostas (dropar só eventos broadcast, ou fail-fast
+    o invoke com código QUEUE_OVERFLOW, ou queue unbounded com drain).
+
+T2. [MÉDIA] http.request — contrato quebrado
+    C++ resolve {status, statusText, headers, bodyText|bodyBase64}
+    (platform_services_win32.cpp:572,583) mas o .d.ts promete
+    {status, headers, body}. O wrapper passa o resolve cru → r.body é
+    undefined → "Cannot read properties of undefined (reading 'length')".
+    Fix: normalizar bodyText→body no wrapper OU mudar o C++ pra "body".
+
+T3. [BAIXA] appWindow.setSize vs getSize — semântica divergente
+    setSize(800,600) → getSize() retorna 784x541 (outer window rect vs
+    client area, ou DPI). Escolher uma convenção e documentar.
+
+T4. [BAIXA] app.version reporta "0.2.0" — version.hpp não bumpou p/ 0.3.0.
+
+T5. [OBS] resize/setSize e eventos window:* funcionam, mas 784x541 vs
+    800x600 indica contas de chrome/DPI inconsistentes (ver T3).
+
+
+== ADDENDUM — NATIVE SYSTEM MONITOR (só possível em C++) ==
+
+Handlers novos em main.cpp (Win32 real — nada disso existe em JS):
+  sysmon_info   : RegGetValueA (CPU name), GlobalMemoryStatusEx (RAM),
+                  DXGI EnumAdapters1 (GPU + VRAM)
+  sysmon_stream : PDH (PdhAddEnglishCounterW) — CPU% total + POR NÚCLEO —
+                  RAM, GetSystemPowerStatus (bateria/AC), GetTickCount64
+                  (uptime) — emitido como eventos `sysmon_tick` a cada
+                  intervalo, cancelável via AbortSignal/stop_token.
+
+Medido ao vivo:
+  cpuName  = "AMD Ryzen 5 5600XT 6-Core Processor"
+  gpuName  = "NVIDIA GeForce RTX 4060 Ti"  vram = 7.8 GB
+  cores    = 12 lógicos (array por núcleo funcionando)
+  tick     = cpu 37.1%  memUsed 23.4 GB  uptime real
+  stream   : ticks fluindo; cancelamento via AbortSignal OK
+
+Frontend: painel "Sys Monitor" (tab nova) — 2 gráficos uPlot ao vivo
+(CPU%, RAM%) + barras por núcleo + cards de hardware. Menu bar removido
+(config sem `menu`/`trayMenu` → janela limpa).
+
+Observação: com intervalo de 250ms chegaram ~4 ticks/3s (post queue drena
+~750ms/tick sob carga normal) — cadência real menor que a pedida, sem perda
+de dados (cada tick é um snapshot completo, não um delta).
+
+
+== VEREDITO ==
+
+O IPC FUNCIONA DE VERDADE e é RÁPIDO: 0.14ms médio por invoke e ~20k
+eventos/s sem perda colocam o Quantra no nível de frameworks maduros.
+Os dois pontos fracos reais: (1) burst paralelo derruba respostas na fila
+bounded — corrigir a política de drop; (2) contrato do http.request.
+Todo o resto (fs + allowlist, cancelamento, multi-window, storm,
+throughput até 32MB) passou limpo.
+==============================================================================
